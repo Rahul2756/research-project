@@ -32,9 +32,25 @@ export class BlobStorageConfigError extends Error {
   }
 }
 
+export function getBlobToken(): string | undefined {
+  const direct = process.env.BLOB_READ_WRITE_TOKEN?.trim();
+  if (direct) return direct;
+
+  for (const [key, value] of Object.entries(process.env)) {
+    if (
+      key.endsWith("_READ_WRITE_TOKEN") &&
+      typeof value === "string" &&
+      value.trim().startsWith("vercel_blob_rw_")
+    ) {
+      return value.trim();
+    }
+  }
+  return undefined;
+}
+
 export function isBlobConfigured(): boolean {
   return Boolean(
-    process.env.BLOB_READ_WRITE_TOKEN?.trim() ||
+    getBlobToken() ||
       (process.env.VERCEL_OIDC_TOKEN?.trim() &&
         process.env.BLOB_STORE_ID?.trim()),
   );
@@ -185,11 +201,13 @@ export async function saveSurveyResponse(
     };
 
     try {
+      const token = getBlobToken();
       const result = await put(pathname, JSON.stringify(record, null, 2), {
         access: "private",
         addRandomSuffix: false,
         allowOverwrite: false,
         contentType: "application/json; charset=utf-8",
+        ...(token ? { token } : {}),
       });
 
       if (!result || !result.pathname) {
@@ -220,6 +238,7 @@ export async function saveSurveyResponse(
 export async function listAllResponseBlobs(): Promise<ListBlobResultBlob[]> {
   assertStorageConfigured();
 
+  const token = getBlobToken();
   const allBlobs: ListBlobResultBlob[] = [];
   let cursor: string | undefined = undefined;
 
@@ -228,6 +247,7 @@ export async function listAllResponseBlobs(): Promise<ListBlobResultBlob[]> {
       prefix: SURVEY_BLOB_PREFIX,
       limit: 1000,
       cursor,
+      ...(token ? { token } : {}),
     });
 
     for (const blob of page.blobs) {
@@ -245,9 +265,11 @@ export async function listAllResponseBlobs(): Promise<ListBlobResultBlob[]> {
 async function fetchStoredResponseByPathname(
   pathname: string,
 ): Promise<StoredSurveyResponse | null> {
+  const token = getBlobToken();
   const result = await get(pathname, {
     access: "private",
     useCache: false,
+    ...(token ? { token } : {}),
   });
 
   if (!result || result.statusCode !== 200 || !result.stream) {
