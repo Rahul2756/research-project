@@ -48,11 +48,54 @@ export function getBlobToken(): string | undefined {
   return undefined;
 }
 
+export function getBlobStoreId(): string | undefined {
+  const direct = process.env.BLOB_STORE_ID?.trim();
+  if (direct) return direct;
+
+  for (const [key, value] of Object.entries(process.env)) {
+    if (
+      key.endsWith("_STORE_ID") &&
+      typeof value === "string" &&
+      value.trim().startsWith("store_")
+    ) {
+      return value.trim();
+    }
+  }
+  return undefined;
+}
+
 export function isBlobConfigured(): boolean {
+  if (getBlobToken()) {
+    return true;
+  }
+  const storeId = getBlobStoreId();
+  if (!storeId) {
+    return false;
+  }
   return Boolean(
-    getBlobToken() ||
-      (process.env.VERCEL_OIDC_TOKEN?.trim() &&
-        process.env.BLOB_STORE_ID?.trim()),
+    process.env.VERCEL_OIDC_TOKEN?.trim() || process.env.VERCEL === "1",
+  );
+}
+
+function getBlobAuthOptions(): { token?: string; storeId?: string } {
+  const token = getBlobToken();
+  if (token) {
+    return { token };
+  }
+  const storeId = getBlobStoreId();
+  if (storeId) {
+    return { storeId };
+  }
+  return {};
+}
+
+function isMissingBlobCredentialsError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const msg = error.message.toLowerCase();
+  return (
+    msg.includes("no blob credentials found") ||
+    msg.includes("no read-write token found") ||
+    msg.includes("blob_read_write_token")
   );
 }
 
@@ -201,13 +244,13 @@ export async function saveSurveyResponse(
     };
 
     try {
-      const token = getBlobToken();
+      const authOpts = getBlobAuthOptions();
       const result = await put(pathname, JSON.stringify(record, null, 2), {
         access: "private",
         addRandomSuffix: false,
         allowOverwrite: false,
         contentType: "application/json; charset=utf-8",
-        ...(token ? { token } : {}),
+        ...authOpts,
       });
 
       if (!result || !result.pathname) {
@@ -216,6 +259,11 @@ export async function saveSurveyResponse(
 
       return { submissionId, submittedAt };
     } catch (error) {
+      if (isMissingBlobCredentialsError(error)) {
+        throw new BlobStorageConfigError(
+          "Private Vercel Blob storage is not configured (missing valid Blob credentials).",
+        );
+      }
       lastError = error;
       const msg = error instanceof Error ? error.message.toLowerCase() : "";
       const isConflict =
@@ -238,17 +286,27 @@ export async function saveSurveyResponse(
 export async function listAllResponseBlobs(): Promise<ListBlobResultBlob[]> {
   assertStorageConfigured();
 
-  const token = getBlobToken();
+  const authOpts = getBlobAuthOptions();
   const allBlobs: ListBlobResultBlob[] = [];
   let cursor: string | undefined = undefined;
 
   do {
-    const page: ListBlobResult = await list({
-      prefix: SURVEY_BLOB_PREFIX,
-      limit: 1000,
-      cursor,
-      ...(token ? { token } : {}),
-    });
+    let page: ListBlobResult;
+    try {
+      page = await list({
+        prefix: SURVEY_BLOB_PREFIX,
+        limit: 1000,
+        cursor,
+        ...authOpts,
+      });
+    } catch (error) {
+      if (isMissingBlobCredentialsError(error)) {
+        throw new BlobStorageConfigError(
+          "Private Vercel Blob storage is not configured (missing valid Blob credentials).",
+        );
+      }
+      throw error;
+    }
 
     for (const blob of page.blobs) {
       if (blob.pathname.endsWith(".json")) {
@@ -265,12 +323,22 @@ export async function listAllResponseBlobs(): Promise<ListBlobResultBlob[]> {
 async function fetchStoredResponseByPathname(
   pathname: string,
 ): Promise<StoredSurveyResponse | null> {
-  const token = getBlobToken();
-  const result = await get(pathname, {
-    access: "private",
-    useCache: false,
-    ...(token ? { token } : {}),
-  });
+  const authOpts = getBlobAuthOptions();
+  let result;
+  try {
+    result = await get(pathname, {
+      access: "private",
+      useCache: false,
+      ...authOpts,
+    });
+  } catch (error) {
+    if (isMissingBlobCredentialsError(error)) {
+      throw new BlobStorageConfigError(
+        "Private Vercel Blob storage is not configured (missing valid Blob credentials).",
+      );
+    }
+    throw error;
+  }
 
   if (!result || result.statusCode !== 200 || !result.stream) {
     return null;

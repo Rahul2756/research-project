@@ -72,7 +72,10 @@ export async function POST(request: Request) {
       );
     }
 
-    console.error("Failed to save survey response to private Blob storage.");
+    console.error(
+      "Failed to save survey response to private Blob storage:",
+      error instanceof Error ? `${error.name}: ${error.message}` : "Unknown error",
+    );
     return NextResponse.json(
       {
         error:

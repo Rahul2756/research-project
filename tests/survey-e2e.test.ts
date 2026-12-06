@@ -438,6 +438,7 @@ describe("End-to-End Survey Submission, Admin Auth, Storage, and Excel Export", 
     delete process.env.BLOB_READ_WRITE_TOKEN;
     delete process.env.VERCEL_OIDC_TOKEN;
     delete process.env.BLOB_STORE_ID;
+    delete process.env.VERCEL;
 
     const res = await submitSurveyPOST(
       new Request("http://localhost/api/survey/submit", {
@@ -455,5 +456,62 @@ describe("End-to-End Survey Submission, Admin Auth, Storage, and Excel Export", 
     expect(body.ok).toBeUndefined();
     expect(body.error).toContain("Response storage is not configured");
     expect(mockStore.size).toBe(0);
+  });
+
+  it("supports custom-prefixed *_READ_WRITE_TOKEN and Vercel OIDC BLOB_STORE_ID configurations", async () => {
+    delete process.env.BLOB_READ_WRITE_TOKEN;
+    delete process.env.VERCEL_OIDC_TOKEN;
+    delete process.env.BLOB_STORE_ID;
+    delete process.env.VERCEL;
+
+    process.env.SURVEY_BLOB_READ_WRITE_TOKEN =
+      "vercel_blob_rw_custom_prefix_token";
+
+    try {
+      const customPrefixRes = await submitSurveyPOST(
+        new Request("http://localhost/api/survey/submit", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-forwarded-for": "10.0.0.101",
+          },
+          body: JSON.stringify(makeValidPayload({ q1: "A" })),
+        }),
+      );
+      expect(customPrefixRes.status).toBe(201);
+      const customPrefixBody = (await customPrefixRes.json()) as {
+        ok: boolean;
+        submissionId: string;
+      };
+      expect(customPrefixBody.ok).toBe(true);
+      expect(customPrefixBody.submissionId).toMatch(/^SUR-[0-9A-F]{8}$/);
+    } finally {
+      delete process.env.SURVEY_BLOB_READ_WRITE_TOKEN;
+    }
+
+    process.env.VERCEL = "1";
+    process.env.BLOB_STORE_ID = "store_test123456";
+    try {
+      const oidcRes = await submitSurveyPOST(
+        new Request("http://localhost/api/survey/submit", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-forwarded-for": "10.0.0.102",
+          },
+          body: JSON.stringify(makeValidPayload({ q1: "D" })),
+        }),
+      );
+      expect(oidcRes.status).toBe(201);
+      const oidcBody = (await oidcRes.json()) as {
+        ok: boolean;
+        submissionId: string;
+      };
+      expect(oidcBody.ok).toBe(true);
+      expect(mockStore.size).toBe(2);
+    } finally {
+      delete process.env.VERCEL;
+      delete process.env.BLOB_STORE_ID;
+    }
   });
 });
